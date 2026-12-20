@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "planchet-builder-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server for building and validating TAP planchets -- the pending claim instruments of the Tally Agentic Protocol (TAP v1, draft) -- against the standard's required core."
 readme = "README.md"
 requires-python = ">=3.9"

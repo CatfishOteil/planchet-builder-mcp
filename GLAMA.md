@@ -1,12 +1,15 @@
 # Glama listing — Planchet Builder MCP
 
-## Listing description (exact text, 354 characters)
+## Listing description (exact text, 283 characters)
 
 ```
-Build and validate TAP planchets — the pending claim instruments of the Tally Agentic Protocol — against the required core of TAP v1 (draft): claim identity, issuer signature, hashed subject, hash-bound readable terms, completion rule, verification destination, expiry, legible state, birth receipt. By The Tally Institute. A Two Dollar Shelf micro-tool.
+Build and validate TAP planchets — the pending claim instruments of the Tally Agentic Protocol — from offer presets (coupon, membership, ad campaign, directed packet) or from scratch, against the required core of TAP v1 (draft). By The Tally Institute. A Two Dollar Shelf micro-tool.
 ```
 
-Character count: **354** (limit 400).
+Character count: **283** (limit 400). Updated Dec 20, 2026 for
+the offer-presets release (server 0.2.0): the four presets are
+the listing's story now — pre-filled archetypes a customer
+selects and adjusts, held to the same required core.
 
 ## Remaining UI steps to list on Glama (requires the Glama web UI — not done)
 
@@ -16,7 +19,7 @@ Character count: **354** (limit 400).
    Glama reads `glama.json` (maintainers: CatfishOteil) and the README from
    the repo.
 3. When prompted for the server description, paste the exact
-   354-character text above.
+   283-character text above.
 4. Claim/verify maintainer ownership if Glama asks (it keys off the
    `glama.json` maintainers entry and the GitHub account).
 5. After Glama ingests the repo, open the new server page and start a

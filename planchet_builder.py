@@ -31,8 +31,13 @@ Honesty rules this module enforces:
     instrument is UNSIGNED, and an unsigned instrument is not a TAP
     claim (SS3.1 core element 2) -- the build result says so.
   * Raw subject identifiers are refused. Subjects travel hashed only.
+  * Offer presets (coupon_offer, membership_offer, ad_campaign,
+    directed_packet) pre-fill archetype defaults -- channel,
+    completion-rule shape, term and cap defaults. Caller values
+    override them; no preset relaxes the required core.
 """
 import base64
+import copy
 import hashlib
 import json
 import re
@@ -55,6 +60,146 @@ ENDORSEMENT_NOTE = (
 )
 
 
+# ---------------------------------------------------------------- presets
+
+# Offer presets: pre-filled archetypes a customer selects and
+# adjusts, rather than facing a blank template (Antoine
+# Schellinger, Dec 20, 2026 -- the easy-button productization of
+# the Builder). A preset pre-fills the channel, the completion-
+# rule shape, and the standard defaults for its archetype; the
+# customer's specifics stay the customer's to supply, and any
+# caller-supplied value overrides the preset's default. A preset
+# never relaxes the required core: an instrument built from a
+# preset is held to exactly the same nine elements, and an
+# override into non-conformance refuses item by item like any
+# other build.
+PRESETS = {
+    "coupon_offer": {
+        "name": "coupon_offer",
+        "label": "Coupon offer",
+        "channel": "open",
+        "summary": (
+            "A single-redemption offer to an unknown "
+            "counterparty: one matching act -- the redeemer's "
+            "-- completes the claim."),
+        "guidance": (
+            "Expiry-driven: the offer lives until its inscribed "
+            "expires_at, and the first redemption completes it "
+            "(quantity_cap 1 by default; raise the cap to let "
+            "one instrument carry more redemptions)."),
+        "pre_fills": {
+            "channel": "open",
+            "completion_rule": {
+                "rule_type": "all_of_n",
+                "match_set": [{"ref": "redeemer",
+                               "role": "matcher"}],
+            },
+            "quantity_cap": 1,
+        },
+        "caller_supplies": [
+            "issuer_id", "subject_hash", "fact",
+            "terms_text (or terms_url + terms_hash)",
+            "verification_destination", "expires_at"],
+        "preset_required": [],
+    },
+    "membership_offer": {
+        "name": "membership_offer",
+        "label": "Membership offer",
+        "channel": "open",
+        "summary": (
+            "A JV-shaped membership claim: the operator's "
+            "single acceptance completes it, for a stated term, "
+            "under the no-auto-renew disclosure."),
+        "guidance": (
+            "Pre-fills a six-month term (term_months) and the "
+            "disclosure flag claim.no_auto_renew_disclosure -- "
+            "'consent to join is not consent to renew.' Adjust "
+            "term_months to the term sold. The flag states the "
+            "house doctrine; a caller may override it, and the "
+            "override is then the issuer's own representation, "
+            "which the terms text should match."),
+        "pre_fills": {
+            "channel": "open",
+            "completion_rule": {
+                "rule_type": "all_of_n",
+                "match_set": [{"ref": "operator",
+                               "role": "matcher"}],
+            },
+            "term_months": 6,
+            "no_auto_renew": True,
+        },
+        "caller_supplies": [
+            "issuer_id", "subject_hash", "fact",
+            "terms_text (or terms_url + terms_hash)",
+            "verification_destination", "expires_at"],
+        "preset_required": [],
+    },
+    "ad_campaign": {
+        "name": "ad_campaign",
+        "label": "Ad campaign",
+        "channel": "open",
+        "summary": (
+            "A carriage-oriented offer whose life is governed "
+            "by its quantity cap: it rides until the booked "
+            "number of redemptions is reached."),
+        "guidance": (
+            "Quantity-cap-driven: quantity_cap IS the booking "
+            "-- the number of redemptions the customer pays "
+            "carriage for. Reaching it inscribes an exhaustion "
+            "lapse (death by exhaustion, TAP MUST 23). The "
+            "preset cannot invent the number, so quantity_cap "
+            "is preset-required: the build refuses without it."),
+        "pre_fills": {
+            "channel": "open",
+            "completion_rule": {
+                "rule_type": "all_of_n",
+                "match_set": [{"ref": "recipient_agent",
+                               "role": "matcher"}],
+            },
+        },
+        "caller_supplies": [
+            "issuer_id", "subject_hash", "fact",
+            "terms_text (or terms_url + terms_hash)",
+            "verification_destination", "expires_at",
+            "quantity_cap"],
+        "preset_required": ["quantity_cap"],
+    },
+    "directed_packet": {
+        "name": "directed_packet",
+        "label": "Directed packet",
+        "channel": "directed",
+        "summary": (
+            "A confidential packet for a named, certain "
+            "counterparty -- the sealed-envelope archetype. "
+            "Directed channel: key-authenticated recovery, the "
+            "register sees hashes only, and it never rides the "
+            "common carrier (TAP SS2.1.5)."),
+        "guidance": (
+            "Pre-fills the directed channel and a "
+            "single-matcher rule addressed to the counterparty. "
+            "Override the match_set ref with the counterparty's "
+            "own reference. Recovery follows the declared "
+            "channel: only the named counterparty's key opens "
+            "the packet."),
+        "pre_fills": {
+            "channel": "directed",
+            "completion_rule": {
+                "rule_type": "all_of_n",
+                "match_set": [{"ref": "counterparty",
+                               "role": "named_counterparty"}],
+            },
+        },
+        "caller_supplies": [
+            "issuer_id", "subject_hash", "fact",
+            "terms_text (or terms_url + terms_hash)",
+            "verification_destination", "expires_at"],
+        "preset_required": [],
+    },
+}
+
+PRESET_NAMES = tuple(PRESETS)
+
+
 # ---------------------------------------------------------------- template
 
 def _field(name, path, type_, requirement, guidance):
@@ -73,6 +218,7 @@ TEMPLATE = {
         "complete -- an instrument missing any element of the "
         "required core is not a TAP claim, whatever its issuer calls "
         "it (TAP SS3.1, SS5.1 MUST 17)."),
+    "presets": list(PRESETS.values()),
     "fields": [
         _field("claim_id", "claim_id", "string", "required",
                "Unique identity of this claim. A match binds to a "
@@ -183,6 +329,45 @@ TEMPLATE = {
                "event. Fixed at build; it may not be attached later "
                "or altered while the claim stands open. Set "
                "operative=true and supply this, or leave both off."),
+        _field("preset", "preset (build argument)",
+               "string (enum)", "optional",
+               "An offer preset -- a pre-filled archetype the "
+               "customer selects and adjusts instead of facing a "
+               "blank template: coupon_offer, membership_offer, "
+               "ad_campaign, directed_packet (see 'presets' in "
+               "this template). Pass preset=<name> to "
+               "build_planchet, and to this tool for the "
+               "descriptor under 'selected_preset'. Caller-"
+               "supplied values override the preset's defaults; "
+               "a preset never relaxes the required core."),
+        _field("channel", "channel",
+               "string: open | directed", "preset-or-default",
+               "The claim's channel, an inscribed property set "
+               "at issuance and unchangeable thereafter (TAP "
+               "SS2.1.5). 'open': a published claim to an unknown "
+               "counterparty, open recovery, eligible for common "
+               "carriage. 'directed': a named counterparty, "
+               "key-authenticated recovery, never common "
+               "carriage. Defaults to 'open'; the presets "
+               "pre-fill it."),
+        _field("quantity_cap", "quantity_cap",
+               "integer >= 1 | null", "conditional",
+               "The inscribed maximum of counted performances "
+               "(redemptions, deliveries) under this claim. "
+               "Reaching it inscribes an exhaustion lapse -- "
+               "death by exhaustion (TAP MUST 23). Required by "
+               "the ad_campaign preset, where the cap is the "
+               "booking; optional elsewhere."),
+        _field("term_months", "claim.term_months",
+               "integer >= 1 | null", "optional",
+               "The term the claim sells, in months. Pre-filled "
+               "as 6 by the membership_offer preset."),
+        _field("no_auto_renew", "claim.no_auto_renew_disclosure",
+               "boolean | null", "optional",
+               "The no-auto-renew disclosure flag carried in "
+               "the claim: consent to join is not consent to "
+               "renew. Pre-filled true by the membership_offer "
+               "preset."),
     ],
     "bytes_to_sign": {
         "recipe": (
@@ -199,7 +384,22 @@ TEMPLATE = {
 }
 
 
-def get_template(_args=None):
+def get_template(args=None):
+    """Return the template, presets catalogue included. With
+    {'preset': name}, also return the named preset's descriptor
+    under 'selected_preset' (or an error note for an unknown
+    name)."""
+    if args and args.get("preset") is not None:
+        out = copy.deepcopy(TEMPLATE)
+        name = args["preset"]
+        if name in PRESETS:
+            out["selected_preset"] = PRESETS[name]
+        else:
+            out["selected_preset"] = None
+            out["selected_preset_error"] = (
+                f"unknown preset {name!r} -- choose one of "
+                + ", ".join(PRESET_NAMES))
+        return out
     return TEMPLATE
 
 
@@ -329,6 +529,35 @@ def build_planchet(args):
     args = args or {}
     problems = []
 
+    # Offer presets: the preset's pre-fills form the base;
+    # caller-supplied (non-null) values override them. A preset
+    # never relaxes the required core -- every check below runs
+    # on the merged fields exactly as on a from-scratch build.
+    preset_name = args.get("preset")
+    preset_def = None
+    if preset_name is not None:
+        if not isinstance(preset_name, str) or \
+                preset_name not in PRESETS:
+            problems.append(
+                "preset: unknown preset " + repr(preset_name) +
+                " -- choose one of " + ", ".join(PRESET_NAMES) +
+                ", or omit preset to build from scratch")
+        else:
+            preset_def = PRESETS[preset_name]
+    if preset_def is not None:
+        merged = copy.deepcopy(preset_def["pre_fills"])
+        for key, value in args.items():
+            if value is not None:
+                merged[key] = value
+        args = merged
+        for needed in preset_def["preset_required"]:
+            if args.get(needed) is None:
+                problems.append(
+                    f"{needed}: required by the {preset_name} "
+                    f"preset -- the preset pre-fills the shape, "
+                    f"but this value is the customer's own and "
+                    f"cannot be invented by the tool")
+
     claim_id = args.get("claim_id")
     if claim_id is None:
         claim_id = "tapclaim_" + uuid.uuid4().hex[:16]
@@ -451,6 +680,37 @@ def build_planchet(args):
         problems.append("completion_instruction: must be a "
                         "non-empty object or string")
 
+    channel = args.get("channel") or "open"
+    if channel not in ("open", "directed"):
+        problems.append(
+            "channel: must be 'open' or 'directed' (TAP SS2.1.5 "
+            "-- the channel is an inscribed property of the "
+            "claim, set at issuance)")
+
+    quantity_cap = args.get("quantity_cap")
+    if quantity_cap is not None and (
+            not isinstance(quantity_cap, int) or
+            isinstance(quantity_cap, bool) or quantity_cap < 1):
+        problems.append(
+            "quantity_cap: must be a positive integer -- the "
+            "inscribed maximum of counted performances "
+            "(redemptions, deliveries); reaching it inscribes "
+            "an exhaustion lapse (TAP MUST 23)")
+
+    term_months = args.get("term_months")
+    if term_months is not None and (
+            not isinstance(term_months, int) or
+            isinstance(term_months, bool) or term_months < 1):
+        problems.append("term_months: must be a positive "
+                        "integer number of months")
+
+    no_auto_renew = args.get("no_auto_renew")
+    if no_auto_renew is not None and \
+            not isinstance(no_auto_renew, bool):
+        problems.append(
+            "no_auto_renew: must be a boolean (the disclosure "
+            "flag: consent to join is not consent to renew)")
+
     if problems:
         return {
             "built": False,
@@ -465,6 +725,9 @@ def build_planchet(args):
         "type": "TAP_PLANCHET",
         "spec_version": SPEC_VERSION,
         "claim_id": claim_id,
+        "preset": preset_name if preset_def is not None else None,
+        "channel": channel,
+        "quantity_cap": quantity_cap,
         "issuer": {
             "id": issuer_id,
             "public_key": issuer_public_key,
@@ -477,6 +740,8 @@ def build_planchet(args):
             "terms_url": terms_url,
             "terms_version": args.get("terms_version"),
             "terms_hash": terms_hash,
+            "term_months": term_months,
+            "no_auto_renew_disclosure": no_auto_renew,
         },
         "completion_rule": rule,
         "verification_destination": destination,
@@ -530,6 +795,8 @@ def build_planchet(args):
     return {
         "built": True,
         "signature_status": "signed" if signature else "unsigned",
+        "preset": preset_name if preset_def is not None else None,
+        "channel": channel,
         "planchet": planchet,
         "bytes_to_sign": {
             "canonicalization": TEMPLATE["bytes_to_sign"]["recipe"],
@@ -823,6 +1090,51 @@ def validate_planchet(args):
             "name": "completion instruction",
             "status": "NOT_OPERATIVE",
             "detail": "the Notch sought is evidentiary only"})
+
+    channel = p.get("channel")
+    if channel is None:
+        conditionals.append({
+            "name": "channel", "status": "NOT_DECLARED",
+            "detail": "no channel declared in the artifact -- "
+                      "the channel is an inscribed property of "
+                      "the claim (TAP SS2.1.5): 'open' (published "
+                      "claim, open recovery, common carriage "
+                      "eligible) or 'directed' (named "
+                      "counterparty, key-authenticated recovery)"})
+    elif channel in ("open", "directed"):
+        conditionals.append({
+            "name": "channel", "status": "PASS",
+            "detail": ("open channel -- published claim, open "
+                       "recovery, eligible for common carriage"
+                       if channel == "open" else
+                       "directed channel -- named counterparty, "
+                       "key-authenticated recovery, never common "
+                       "carriage")})
+    else:
+        conditionals.append({
+            "name": "channel", "status": "INVALID",
+            "detail": f"channel {channel!r} is neither 'open' "
+                      f"nor 'directed'"})
+    quantity_cap = p.get("quantity_cap")
+    if quantity_cap is None:
+        conditionals.append({
+            "name": "quantity cap", "status": "NOT_SET",
+            "detail": "no quantity cap inscribed -- the claim "
+                      "is bounded by its expiry alone"})
+    elif isinstance(quantity_cap, int) and \
+            not isinstance(quantity_cap, bool) and \
+            quantity_cap >= 1:
+        conditionals.append({
+            "name": "quantity cap", "status": "PASS",
+            "detail": f"inscribed maximum of {quantity_cap} "
+                      f"counted performances; reaching it "
+                      f"inscribes an exhaustion lapse (TAP "
+                      f"MUST 23)"})
+    else:
+        conditionals.append({
+            "name": "quantity cap", "status": "INVALID",
+            "detail": "quantity_cap is present but is not a "
+                      "positive integer"})
 
     passed = sum(1 for e in elements if e["status"] == "PASS")
     cond_bad = [c for c in conditionals

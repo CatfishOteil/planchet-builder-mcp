@@ -220,6 +220,138 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(report["core_passed"], "3/9")
 
 
+def preset_args(preset, **over):
+    """The customer's specifics only -- the preset supplies the
+    shape."""
+    args = {
+        "preset": preset,
+        "issuer_id": "svc:example-issuer",
+        "subject_hash": SUBJECT,
+        "fact": "Offer presented; acceptance is requested.",
+        "terms_text": "Offer terms: as stated in this text.",
+        "verification_destination":
+            "https://example.org/tap/verify/claim-1",
+        "expires_at": FUTURE,
+        "issuer_signature": SIG,
+    }
+    args.update(over)
+    return args
+
+
+class PresetTests(unittest.TestCase):
+    def test_template_lists_the_four_presets(self):
+        t = pb.get_template()
+        names = [p["name"] for p in t["presets"]]
+        self.assertEqual(names, ["coupon_offer",
+                                 "membership_offer", "ad_campaign",
+                                 "directed_packet"])
+        selected = pb.get_template({"preset": "coupon_offer"})
+        self.assertEqual(selected["selected_preset"]["name"],
+                         "coupon_offer")
+        bogus = pb.get_template({"preset": "nope"})
+        self.assertIsNone(bogus["selected_preset"])
+        self.assertIn("selected_preset_error", bogus)
+
+    def test_coupon_preset_builds_and_conforms(self):
+        out = pb.build_planchet(preset_args("coupon_offer"))
+        self.assertTrue(out["built"], out)
+        planchet = out["planchet"]
+        self.assertEqual(planchet["preset"], "coupon_offer")
+        self.assertEqual(planchet["channel"], "open")
+        self.assertEqual(planchet["quantity_cap"], 1)
+        rule = planchet["completion_rule"]
+        self.assertEqual(rule["rule_type"], "all_of_n")
+        self.assertEqual(rule["match_set"][0]["ref"], "redeemer")
+        report = pb.validate_planchet({"payload": planchet})
+        self.assertTrue(report["conformant"], report)
+        self.assertEqual(report["core_passed"], "9/9")
+
+    def test_membership_preset_defaults(self):
+        out = pb.build_planchet(preset_args("membership_offer"))
+        self.assertTrue(out["built"], out)
+        planchet = out["planchet"]
+        self.assertEqual(planchet["channel"], "open")
+        self.assertEqual(planchet["claim"]["term_months"], 6)
+        self.assertIs(
+            planchet["claim"]["no_auto_renew_disclosure"], True)
+        report = pb.validate_planchet({"payload": planchet})
+        self.assertTrue(report["conformant"], report)
+
+    def test_ad_campaign_cap_is_the_booking(self):
+        out = pb.build_planchet(preset_args("ad_campaign"))
+        self.assertFalse(out["built"])
+        self.assertTrue(any("quantity_cap" in r
+                            for r in out["refusals"]))
+        self.assertNotIn("planchet", out)
+        booked = pb.build_planchet(
+            preset_args("ad_campaign", quantity_cap=2000))
+        self.assertTrue(booked["built"], booked)
+        self.assertEqual(booked["planchet"]["quantity_cap"], 2000)
+        report = pb.validate_planchet(
+            {"payload": booked["planchet"]})
+        self.assertTrue(report["conformant"], report)
+        cap = [c for c in report["conditionals"]
+               if c["name"] == "quantity cap"][0]
+        self.assertEqual(cap["status"], "PASS")
+
+    def test_directed_packet_preset(self):
+        out = pb.build_planchet(preset_args("directed_packet"))
+        self.assertTrue(out["built"], out)
+        planchet = out["planchet"]
+        self.assertEqual(planchet["channel"], "directed")
+        self.assertEqual(
+            planchet["completion_rule"]["match_set"][0]["role"],
+            "named_counterparty")
+        report = pb.validate_planchet({"payload": planchet})
+        self.assertTrue(report["conformant"], report)
+        chan = [c for c in report["conditionals"]
+                if c["name"] == "channel"][0]
+        self.assertEqual(chan["status"], "PASS")
+        self.assertIn("never common carriage", chan["detail"])
+
+    def test_preset_overrides_apply(self):
+        out = pb.build_planchet(
+            preset_args("coupon_offer", quantity_cap=5))
+        self.assertTrue(out["built"], out)
+        self.assertEqual(out["planchet"]["quantity_cap"], 5)
+        out = pb.build_planchet(
+            preset_args("membership_offer", term_months=12))
+        self.assertEqual(out["planchet"]["claim"]["term_months"],
+                         12)
+
+    def test_preset_override_into_nonconformance_refuses(self):
+        out = pb.build_planchet(preset_args(
+            "coupon_offer",
+            subject_hash="operator-123@example.com",
+            expires_at=PAST))
+        self.assertFalse(out["built"])
+        self.assertNotIn("planchet", out)
+        # Both broken overrides are named, item by item.
+        self.assertTrue(any("REFUSED" in r
+                            for r in out["refusals"]))
+        self.assertTrue(any("expires_at" in r
+                            for r in out["refusals"]))
+        out = pb.build_planchet(preset_args(
+            "ad_campaign", quantity_cap=0))
+        self.assertFalse(out["built"])
+        self.assertTrue(any("quantity_cap" in r
+                            for r in out["refusals"]))
+        out = pb.build_planchet(preset_args(
+            "coupon_offer",
+            completion_rule={"rule_type": "k_of_n",
+                             "match_set": [{"ref": "a"}],
+                             "k": 3}))
+        self.assertFalse(out["built"])
+        self.assertTrue(any("completion_rule" in r
+                            for r in out["refusals"]))
+
+    def test_unknown_preset_refused(self):
+        out = pb.build_planchet(preset_args("bogus_preset"))
+        self.assertFalse(out["built"])
+        self.assertTrue(any("preset" in r
+                            for r in out["refusals"]))
+
+
 class StdioTests(unittest.TestCase):
     def _run(self, messages):
         proc = subprocess.run(

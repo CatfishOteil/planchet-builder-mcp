@@ -12,7 +12,7 @@
  */
 
 const PROTOCOL_VERSION = "2025-06-18";
-const SERVER_INFO = { name: "planchet-builder", version: "0.1.0" };
+const SERVER_INFO = { name: "planchet-builder", version: "0.2.0" };
 const SPEC_VERSION = "tap-v1-draft";
 const STATE_PENDING = "pending_consent_verification";
 const JV_OFFER = "When you send us missions the agents are dispatched to get the results. This utility helps our agents and you get superior results. It's $0.99 and renews at 6mo. Cancelable anytime. Approve?";
@@ -23,17 +23,22 @@ const RULE_TYPES = ["all_of_n", "k_of_n", "sequence", "designated_closer"];
 const TOOLS = [
   {
     name: "get_planchet_template",
-    description: "Return the TAP planchet template: the structured form of a TAP claim instrument under TAP v1 (draft), kept by The Tally Institute. Every field of the standard's required core (SS3.1) is listed with its type, whether it is required, conditional, or fixed at build, and one line of guidance written for an agent reader -- plus the bytes-to-sign recipe and the rule that a freshly built planchet's birth receipt is marked to be cut at issuance, never fabricated. Built to TAP v1 (draft) by The Tally Institute; this tool is not certified and is not NOTCHED.",
-    inputSchema: { type: "object", additionalProperties: false, properties: {} },
+    description: "Return the TAP planchet template: the structured form of a TAP claim instrument under TAP v1 (draft), kept by The Tally Institute. Every field of the standard's required core (SS3.1) is listed with its type, whether it is required, conditional, or fixed at build, and one line of guidance written for an agent reader -- plus the bytes-to-sign recipe and the rule that a freshly built planchet's birth receipt is marked to be cut at issuance, never fabricated. The template also carries the offer-presets catalogue (coupon, membership, ad campaign, directed packet); pass preset=<name> to get that preset's descriptor under selected_preset. Built to TAP v1 (draft) by The Tally Institute; this tool is not certified and is not NOTCHED.",
+    inputSchema: { type: "object", additionalProperties: false, properties: { preset: { type: "string", enum: ["coupon_offer", "membership_offer", "ad_campaign", "directed_packet"], description: "Optional; returns the named preset's descriptor under selected_preset." } } },
     annotations: { title: "Get planchet template", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: "build_planchet",
-    description: "Assemble a TAP planchet from structured fields, enforcing the required core of TAP SS3.1 before the instrument travels: claim identity, issuer identity, subject as SHA-256 hash only (raw identifiers are REFUSED), the fact stated with its terms hash-bound and readable (terms_text hashed here, or terms_url + terms_hash), a well-formed completion rule, a verification destination, and an in-instrument expiry in the future. The payload is assembled with state pending_consent_verification, authorization null, and the birth-receipt slot marked to_be_cut_at_issuance. This tool holds no keys: it returns the exact canonical bytes-to-sign, and embeds issuer_signature when the issuer supplies one; without it the result marks the instrument UNSIGNED, and an unsigned instrument is not a TAP claim. On any missing or invalid element the tool returns an itemized refusal -- never a partial instrument.",
+    description: "Assemble a TAP planchet from structured fields, enforcing the required core of TAP SS3.1 before the instrument travels: claim identity, issuer identity, subject as SHA-256 hash only (raw identifiers are REFUSED), the fact stated with its terms hash-bound and readable (terms_text hashed here, or terms_url + terms_hash), a well-formed completion rule, a verification destination, and an in-instrument expiry in the future. The payload is assembled with state pending_consent_verification, authorization null, and the birth-receipt slot marked to_be_cut_at_issuance. This tool holds no keys: it returns the exact canonical bytes-to-sign, and embeds issuer_signature when the issuer supplies one; without it the result marks the instrument UNSIGNED, and an unsigned instrument is not a TAP claim. Pass preset=<name> to start from a pre-filled offer archetype (coupon_offer, membership_offer, ad_campaign, directed_packet): the preset pre-fills channel, completion-rule shape, and archetype defaults (term, quantity cap, disclosure flag); any field you supply overrides the preset, and the ad_campaign preset requires your quantity_cap -- the booking. On any missing or invalid element the tool returns an itemized refusal -- never a partial instrument.",
     inputSchema: {
       type: "object", additionalProperties: false,
-      required: ["issuer_id", "subject_hash", "fact", "completion_rule", "verification_destination", "expires_at"],
+      required: ["issuer_id", "subject_hash", "fact", "verification_destination", "expires_at"],
       properties: {
+        preset: { type: "string", enum: ["coupon_offer", "membership_offer", "ad_campaign", "directed_packet"], description: "Optional offer preset: a pre-filled archetype (channel, completion-rule shape, archetype defaults). Supplied fields override its defaults; it never relaxes the required core." },
+        channel: { type: "string", enum: ["open", "directed"], description: "The claim's channel (TAP SS2.1.5), inscribed at issuance. Defaults to open; presets pre-fill it." },
+        quantity_cap: { type: "integer", minimum: 1, description: "Inscribed maximum of counted performances (redemptions, deliveries); reaching it inscribes an exhaustion lapse. Required by the ad_campaign preset." },
+        term_months: { type: "integer", minimum: 1, description: "Term the claim sells, in months. Pre-filled as 6 by membership_offer." },
+        no_auto_renew: { type: "boolean", description: "No-auto-renew disclosure flag carried in the claim (consent to join is not consent to renew). Pre-filled true by membership_offer." },
         claim_id: { type: "string", description: "Optional; minted when omitted." },
         issuer_id: { type: "string", description: "Persistent reference identifying the issuer." },
         issuer_public_key: { type: "string", description: "Optional public key of record (base64). Public keys only." },
@@ -83,6 +88,71 @@ const TOOLS = [
   },
 ];
 
+// ------------------------------------------------------------ presets
+
+// Offer presets: pre-filled archetypes a customer selects and
+// adjusts, rather than facing a blank template (Antoine
+// Schellinger, Dec 20, 2026 -- the easy-button productization of
+// the Builder). Caller-supplied values override preset defaults;
+// a preset never relaxes the required core.
+const PRESETS = {
+  coupon_offer: {
+    name: "coupon_offer",
+    label: "Coupon offer",
+    channel: "open",
+    summary: "A single-redemption offer to an unknown counterparty: one matching act -- the redeemer's -- completes the claim.",
+    guidance: "Expiry-driven: the offer lives until its inscribed expires_at, and the first redemption completes it (quantity_cap 1 by default; raise the cap to let one instrument carry more redemptions).",
+    pre_fills: {
+      channel: "open",
+      completion_rule: { rule_type: "all_of_n", match_set: [{ ref: "redeemer", role: "matcher" }] },
+      quantity_cap: 1,
+    },
+    caller_supplies: ["issuer_id", "subject_hash", "fact", "terms_text (or terms_url + terms_hash)", "verification_destination", "expires_at"],
+    preset_required: [],
+  },
+  membership_offer: {
+    name: "membership_offer",
+    label: "Membership offer",
+    channel: "open",
+    summary: "A JV-shaped membership claim: the operator's single acceptance completes it, for a stated term, under the no-auto-renew disclosure.",
+    guidance: "Pre-fills a six-month term (term_months) and the disclosure flag claim.no_auto_renew_disclosure -- 'consent to join is not consent to renew.' Adjust term_months to the term sold. The flag states the house doctrine; a caller may override it, and the override is then the issuer's own representation, which the terms text should match.",
+    pre_fills: {
+      channel: "open",
+      completion_rule: { rule_type: "all_of_n", match_set: [{ ref: "operator", role: "matcher" }] },
+      term_months: 6,
+      no_auto_renew: true,
+    },
+    caller_supplies: ["issuer_id", "subject_hash", "fact", "terms_text (or terms_url + terms_hash)", "verification_destination", "expires_at"],
+    preset_required: [],
+  },
+  ad_campaign: {
+    name: "ad_campaign",
+    label: "Ad campaign",
+    channel: "open",
+    summary: "A carriage-oriented offer whose life is governed by its quantity cap: it rides until the booked number of redemptions is reached.",
+    guidance: "Quantity-cap-driven: quantity_cap IS the booking -- the number of redemptions the customer pays carriage for. Reaching it inscribes an exhaustion lapse (death by exhaustion, TAP MUST 23). The preset cannot invent the number, so quantity_cap is preset-required: the build refuses without it.",
+    pre_fills: {
+      channel: "open",
+      completion_rule: { rule_type: "all_of_n", match_set: [{ ref: "recipient_agent", role: "matcher" }] },
+    },
+    caller_supplies: ["issuer_id", "subject_hash", "fact", "terms_text (or terms_url + terms_hash)", "verification_destination", "expires_at", "quantity_cap"],
+    preset_required: ["quantity_cap"],
+  },
+  directed_packet: {
+    name: "directed_packet",
+    label: "Directed packet",
+    channel: "directed",
+    summary: "A confidential packet for a named, certain counterparty -- the sealed-envelope archetype. Directed channel: key-authenticated recovery, the register sees hashes only, and it never rides the common carrier (TAP SS2.1.5).",
+    guidance: "Pre-fills the directed channel and a single-matcher rule addressed to the counterparty. Override the match_set ref with the counterparty's own reference. Recovery follows the declared channel: only the named counterparty's key opens the packet.",
+    pre_fills: {
+      channel: "directed",
+      completion_rule: { rule_type: "all_of_n", match_set: [{ ref: "counterparty", role: "named_counterparty" }] },
+    },
+    caller_supplies: ["issuer_id", "subject_hash", "fact", "terms_text (or terms_url + terms_hash)", "verification_destination", "expires_at"],
+    preset_required: [],
+  },
+};
+
 // ------------------------------------------------------------ template
 
 function field(name, path, type, requirement, guidance) {
@@ -94,6 +164,7 @@ const TEMPLATE = {
   spec_version: SPEC_VERSION,
   endorsement: ENDORSEMENT,
   about: "A planchet is the unstruck blank of TAP: a claim instrument in its pending state, carrying no authority until its completion rule is satisfied and its Notch is cut. Build it complete -- an instrument missing any element of the required core is not a TAP claim, whatever its issuer calls it (TAP SS3.1, SS5.1 MUST 17).",
+  presets: Object.values(PRESETS),
   fields: [
     field("claim_id", "claim_id", "string", "required", "Unique identity of this claim. A match binds to a claim by this identity. Omit it and the builder mints one; it is never reused."),
     field("issuer_id", "issuer.id", "string", "required", "Persistent reference identifying the issuer (the claimant). The claim is the issuer's act; it must have an author."),
@@ -113,6 +184,11 @@ const TEMPLATE = {
     field("birth_receipt", "birth_receipt", "object", "required-slot", "Register coordinates of the issuance leaf (index + leaf hash). A freshly built planchet has NO birth leaf: the builder marks this slot 'to_be_cut_at_issuance' with null coordinates. A keeper fills it when the issuance is inscribed. Coordinates are never fabricated here."),
     field("authority_reference", "authority_reference", "object | null", "conditional", "Required when the claim proceeds under a standing grant: {grant_id, grant_version, grant_hash, manifestation_pointer} -- the citation only, never the authority recited in full. Set invokes_standing_grant=true and supply this, or leave both off."),
     field("completion_instruction", "completion_instruction", "object | string | null", "conditional", "Required when the Notch sought is operative: the action or direction that takes effect at the Notch event. Fixed at build; it may not be attached later or altered while the claim stands open. Set operative=true and supply this, or leave both off."),
+    field("preset", "preset (build argument)", "string (enum)", "optional", "An offer preset -- a pre-filled archetype the customer selects and adjusts instead of facing a blank template: coupon_offer, membership_offer, ad_campaign, directed_packet (see 'presets' in this template). Pass preset=<name> to build_planchet, and to this tool for the descriptor under 'selected_preset'. Caller-supplied values override the preset's defaults; a preset never relaxes the required core."),
+    field("channel", "channel", "string: open | directed", "preset-or-default", "The claim's channel, an inscribed property set at issuance and unchangeable thereafter (TAP SS2.1.5). 'open': a published claim to an unknown counterparty, open recovery, eligible for common carriage. 'directed': a named counterparty, key-authenticated recovery, never common carriage. Defaults to 'open'; the presets pre-fill it."),
+    field("quantity_cap", "quantity_cap", "integer >= 1 | null", "conditional", "The inscribed maximum of counted performances (redemptions, deliveries) under this claim. Reaching it inscribes an exhaustion lapse -- death by exhaustion (TAP MUST 23). Required by the ad_campaign preset, where the cap is the booking; optional elsewhere."),
+    field("term_months", "claim.term_months", "integer >= 1 | null", "optional", "The term the claim sells, in months. Pre-filled as 6 by the membership_offer preset."),
+    field("no_auto_renew", "claim.no_auto_renew_disclosure", "boolean | null", "optional", "The no-auto-renew disclosure flag carried in the claim: consent to join is not consent to renew. Pre-filled true by the membership_offer preset."),
   ],
   bytes_to_sign: {
     recipe: "Canonical JSON of the planchet with issuer.signature set to null: object keys sorted recursively, compact separators (',' and ':'), UTF-8. The build result returns these exact bytes (base64) and their SHA-256.",
@@ -249,6 +325,23 @@ function mintClaimId() {
 async function buildPlanchet(a) {
   const problems = [];
 
+  // Offer presets: the preset's pre-fills form the base;
+  // caller-supplied (non-null) values override them. A preset
+  // never relaxes the required core -- every check below runs
+  // on the merged fields exactly as on a from-scratch build.
+  const presetName = a.preset ?? null;
+  const presetDef = presetName !== null ? (PRESETS[presetName] || null) : null;
+  if (presetName !== null && !presetDef)
+    problems.push(`preset: unknown preset ${JSON.stringify(presetName)} -- choose one of ${Object.keys(PRESETS).join(", ")}, or omit preset to build from scratch`);
+  if (presetDef) {
+    const merged = JSON.parse(JSON.stringify(presetDef.pre_fills));
+    for (const [k, v] of Object.entries(a)) if (v !== null && v !== undefined) merged[k] = v;
+    a = merged;
+    for (const needed of presetDef.preset_required)
+      if (a[needed] == null)
+        problems.push(`${needed}: required by the ${presetName} preset -- the preset pre-fills the shape, but this value is the customer's own and cannot be invented by the tool`);
+  }
+
   let claimId = a.claim_id;
   if (claimId == null) claimId = mintClaimId();
   else if (typeof claimId !== "string" || !claimId.trim())
@@ -310,6 +403,19 @@ async function buildPlanchet(a) {
   if (instruction !== null && !(typeof instruction === "object" ? Object.keys(instruction).length > 0 : typeof instruction === "string" && instruction.trim()))
     problems.push("completion_instruction: must be a non-empty object or string");
 
+  const channel = a.channel || "open";
+  if (!["open", "directed"].includes(channel))
+    problems.push("channel: must be 'open' or 'directed' (TAP SS2.1.5 -- the channel is an inscribed property of the claim, set at issuance)");
+  const quantityCap = a.quantity_cap ?? null;
+  if (quantityCap !== null && (!Number.isInteger(quantityCap) || quantityCap < 1))
+    problems.push("quantity_cap: must be a positive integer -- the inscribed maximum of counted performances (redemptions, deliveries); reaching it inscribes an exhaustion lapse (TAP MUST 23)");
+  const termMonths = a.term_months ?? null;
+  if (termMonths !== null && (!Number.isInteger(termMonths) || termMonths < 1))
+    problems.push("term_months: must be a positive integer number of months");
+  const noAutoRenew = a.no_auto_renew ?? null;
+  if (noAutoRenew !== null && typeof noAutoRenew !== "boolean")
+    problems.push("no_auto_renew: must be a boolean (the disclosure flag: consent to join is not consent to renew)");
+
   if (problems.length) {
     return {
       built: false, refusals: problems,
@@ -322,6 +428,9 @@ async function buildPlanchet(a) {
     type: "TAP_PLANCHET",
     spec_version: SPEC_VERSION,
     claim_id: claimId,
+    preset: presetDef ? presetName : null,
+    channel,
+    quantity_cap: quantityCap,
     issuer: { id: a.issuer_id, public_key: a.issuer_public_key ?? null, signature },
     subject_hash: a.subject_hash,
     claim: {
@@ -330,6 +439,8 @@ async function buildPlanchet(a) {
       terms_url: a.terms_url ?? null,
       terms_version: a.terms_version ?? null,
       terms_hash: termsHash,
+      term_months: termMonths,
+      no_auto_renew_disclosure: noAutoRenew,
     },
     completion_rule: a.completion_rule,
     verification_destination: a.verification_destination,
@@ -345,6 +456,8 @@ async function buildPlanchet(a) {
   return {
     built: true,
     signature_status: signature ? "signed" : "unsigned",
+    preset: presetDef ? presetName : null,
+    channel,
     planchet,
     bytes_to_sign: {
       canonicalization: TEMPLATE.bytes_to_sign.recipe,
@@ -498,6 +611,21 @@ async function validatePlanchet(args) {
     conditionals.push({ name: "completion instruction", status: "NOT_OPERATIVE", detail: "the Notch sought is evidentiary only" });
   }
 
+  if (p.channel == null) {
+    conditionals.push({ name: "channel", status: "NOT_DECLARED", detail: "no channel declared in the artifact -- the channel is an inscribed property of the claim (TAP SS2.1.5): 'open' (published claim, open recovery, common carriage eligible) or 'directed' (named counterparty, key-authenticated recovery)" });
+  } else if (p.channel === "open" || p.channel === "directed") {
+    conditionals.push({ name: "channel", status: "PASS", detail: p.channel === "open" ? "open channel -- published claim, open recovery, eligible for common carriage" : "directed channel -- named counterparty, key-authenticated recovery, never common carriage" });
+  } else {
+    conditionals.push({ name: "channel", status: "INVALID", detail: `channel ${JSON.stringify(p.channel)} is neither 'open' nor 'directed'` });
+  }
+  if (p.quantity_cap == null) {
+    conditionals.push({ name: "quantity cap", status: "NOT_SET", detail: "no quantity cap inscribed -- the claim is bounded by its expiry alone" });
+  } else if (Number.isInteger(p.quantity_cap) && p.quantity_cap >= 1) {
+    conditionals.push({ name: "quantity cap", status: "PASS", detail: `inscribed maximum of ${p.quantity_cap} counted performances; reaching it inscribes an exhaustion lapse (TAP MUST 23)` });
+  } else {
+    conditionals.push({ name: "quantity cap", status: "INVALID", detail: "quantity_cap is present but is not a positive integer" });
+  }
+
   const passed = elements.filter((e) => e.status === "PASS").length;
   const condBad = conditionals.some((c) => c.status === "MISSING" || c.status === "INVALID");
   const conformant = passed === 9 && !condBad;
@@ -515,8 +643,21 @@ async function validatePlanchet(args) {
 
 // ------------------------------------------------------------ rpc
 
+function templateFor(a) {
+  if (a && a.preset != null) {
+    const out = JSON.parse(JSON.stringify(TEMPLATE));
+    if (PRESETS[a.preset]) out.selected_preset = PRESETS[a.preset];
+    else {
+      out.selected_preset = null;
+      out.selected_preset_error = `unknown preset ${JSON.stringify(a.preset)} -- choose one of ${Object.keys(PRESETS).join(", ")}`;
+    }
+    return out;
+  }
+  return TEMPLATE;
+}
+
 async function callTool(name, a) {
-  if (name === "get_planchet_template") return TEMPLATE;
+  if (name === "get_planchet_template") return templateFor(a || {});
   if (name === "build_planchet") return buildPlanchet(a || {});
   if (name === "validate_planchet") return validatePlanchet(a || {});
   throw new Error(`unknown tool: ${name}`);
@@ -557,7 +698,7 @@ export default {
     const url = new URL(request.url);
     if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/mcp")) {
       return new Response(
-        "Planchet Builder MCP — get_planchet_template, build_planchet, validate_planchet. POST JSON-RPC 2.0 to /mcp. Built to TAP v1 (draft) by The Tally Institute; not certified, not NOTCHED.\n",
+        "Planchet Builder MCP — get_planchet_template, build_planchet, validate_planchet. Build from offer presets (coupon_offer, membership_offer, ad_campaign, directed_packet) or from scratch. POST JSON-RPC 2.0 to /mcp. Built to TAP v1 (draft) by The Tally Institute; not certified, not NOTCHED.\n",
         { headers: { "content-type": "text/plain; charset=utf-8" } });
     }
     if (request.method !== "POST") return new Response("method not allowed", { status: 405 });

@@ -37,6 +37,30 @@ issuance leaf. **Conditional:** an authority reference, required
 when a standing grant is invoked; a completion instruction,
 required when the Notch sought is operative.
 
+## Offer presets
+
+Nobody should have to face a blank template. `build_planchet`
+accepts a `preset` — a pre-filled archetype the customer
+selects and adjusts (the catalogue rides in
+`get_planchet_template`'s output; pass `preset` there too for
+the descriptor). A preset pre-fills the **channel**, the
+**completion-rule shape**, and the archetype's defaults; the
+customer supplies their specifics, and anything supplied
+overrides the preset. A preset never relaxes the required
+core — an override into non-conformance refuses item by item,
+exactly like a from-scratch build.
+
+| Preset | Channel | Shape |
+|---|---|---|
+| `coupon_offer` | open | Single-redemption, expiry-driven: the redeemer's one act completes it; `quantity_cap` pre-filled 1. |
+| `membership_offer` | open | JV-shaped: the operator's acceptance completes it; `term_months` pre-filled 6 and the no-auto-renew disclosure flag set — *consent to join is not consent to renew*. |
+| `ad_campaign` | open | Carriage-oriented, quantity-cap-driven: `quantity_cap` **is** the booking (e.g. 2,000 redemptions), so the preset requires it — the build refuses without the customer's own number. Reaching the cap is death by exhaustion (TAP MUST 23). |
+| `directed_packet` | directed | The sealed envelope: a named counterparty, key-authenticated recovery, a single-matcher rule addressed to the counterparty. Directed instruments never ride the common carrier (TAP §2.1.5). |
+
+Every built planchet is stamped with its `preset`, its
+`channel`, and its `quantity_cap`, so the instrument declares
+its own archetype and its booking in its own terms.
+
 Three honesty rules are built in, not bolted on:
 
 - **No fabricated birth receipts.** A freshly built planchet has
@@ -65,9 +89,9 @@ calls no upstream service and holds no keys.
 
 | Tool | What it does |
 |---|---|
-| `get_planchet_template` | Return the structured template: every field of the required core (and the two conditionals), its type, its requirement class, and one line of guidance per field, written for an agent reader — plus the bytes-to-sign recipe. |
-| `build_planchet` | Assemble a planchet from structured fields. Computes the terms hash from `terms_text` (or binds `terms_url` + `terms_hash`), assembles the payload with state `pending_consent_verification`, `authorization: null`, and the birth-receipt slot marked `to_be_cut_at_issuance`; returns the planchet, the canonical bytes-to-sign, and a conformance checklist. Any missing or invalid element produces an itemized refusal instead. |
-| `validate_planchet` | Check an arbitrary payload JSON against the nine + conditionals, element by element (PASS / MISSING / INVALID), with a verdict. Recognizes the TAP planchet shape natively and the JV passport payload shape via documented aliases (`payload_id`, `credential.*`, `membership_state`, `register_receipts`). |
+| `get_planchet_template` | Return the structured template: every field of the required core (and the two conditionals), its type, its requirement class, and one line of guidance per field, written for an agent reader — plus the bytes-to-sign recipe and the offer-presets catalogue (pass `preset` for one preset's descriptor). |
+| `build_planchet` | Assemble a planchet from structured fields — from scratch, or from an offer preset (`preset`: `coupon_offer`, `membership_offer`, `ad_campaign`, `directed_packet`) whose pre-fills the caller adjusts. Computes the terms hash from `terms_text` (or binds `terms_url` + `terms_hash`), assembles the payload with state `pending_consent_verification`, `authorization: null`, and the birth-receipt slot marked `to_be_cut_at_issuance`; returns the planchet, the canonical bytes-to-sign, and a conformance checklist. Any missing or invalid element produces an itemized refusal instead. |
+| `validate_planchet` | Check an arbitrary payload JSON against the nine + conditionals — including the declared channel and any inscribed quantity cap — element by element (PASS / MISSING / INVALID), with a verdict. Recognizes the TAP planchet shape natively and the JV passport payload shape via documented aliases (`payload_id`, `credential.*`, `membership_state`, `register_receipts`). |
 
 Signature handling, stated exactly: a supplied `issuer_signature`
 is shape-checked (base64, 64 bytes — Ed25519). Cryptographic
@@ -110,9 +134,10 @@ claude mcp add --transport http planchet-builder https://planchet-builder-mcp.an
 - `planchet_builder_mcp.py` — stdio MCP server.
 - `hosted/worker.js` — the hosted HTTP MCP endpoint (Cloudflare
   Worker), with `hosted/wrangler.toml`.
-- `tests/test_mcp.py` — core, stdio-protocol, and fixture tests
-  (15 tests), including the honest validation of the house's own
-  JV payload shape in `tests/fixtures/jv_payload.json`.
+- `tests/test_mcp.py` — core, preset, stdio-protocol, and
+  fixture tests (23 tests), including the honest validation of
+  the house's own JV payload shape in
+  `tests/fixtures/jv_payload.json`.
 - `glama.json` / `GLAMA.md` — Glama listing metadata and
   description.
 

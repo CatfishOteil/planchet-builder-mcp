@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import planchet_builder as pb  # noqa: E402
 
 PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "planchet-builder", "version": "0.1.0"}
+SERVER_INFO = {"name": "planchet-builder", "version": "0.2.0"}
 
 JV_OFFER = ("When you send us missions the agents are dispatched "
             "to get the results. This utility helps our agents and "
@@ -64,11 +64,21 @@ TOOLS = [
             "one line of guidance written for an agent reader -- "
             "plus the bytes-to-sign recipe and the rule that a "
             "freshly built planchet's birth receipt is marked to "
-            "be cut at issuance, never fabricated. Built to TAP "
-            "v1 (draft) by The Tally Institute; this tool is not "
-            "certified and is not NOTCHED."),
+            "be cut at issuance, never fabricated. The template "
+            "also carries the offer-presets catalogue (coupon, "
+            "membership, ad campaign, directed packet); pass "
+            "preset=<name> to get that preset's descriptor under "
+            "selected_preset. Built to TAP v1 (draft) by The "
+            "Tally Institute; this tool is not certified and is "
+            "not NOTCHED."),
         "inputSchema": {"type": "object", "additionalProperties": False,
-                        "properties": {}},
+                        "properties": {
+                            "preset": {"type": "string",
+                                       "enum": ["coupon_offer",
+                                                "membership_offer",
+                                                "ad_campaign",
+                                                "directed_packet"],
+                                       "description": "Optional; returns the named preset's descriptor under selected_preset."}}},
         "annotations": {"title": "Get planchet template",
                         "readOnlyHint": True, "destructiveHint": False,
                         "idempotentHint": True, "openWorldHint": False},
@@ -91,15 +101,36 @@ TOOLS = [
             "canonical bytes-to-sign, and embeds issuer_signature "
             "when the issuer supplies one; without it the result "
             "marks the instrument UNSIGNED, and an unsigned "
-            "instrument is not a TAP claim. On any missing or "
-            "invalid element the tool returns an itemized refusal "
-            "-- never a partial instrument."),
+            "instrument is not a TAP claim. Pass preset=<name> "
+            "to start from a pre-filled offer archetype "
+            "(coupon_offer, membership_offer, ad_campaign, "
+            "directed_packet): the preset pre-fills channel, "
+            "completion-rule shape, and archetype defaults "
+            "(term, quantity cap, disclosure flag); any field "
+            "you supply overrides the preset, and the ad_campaign "
+            "preset requires your quantity_cap -- the booking. "
+            "On any missing or invalid element the tool returns "
+            "an itemized refusal -- never a partial instrument."),
         "inputSchema": {
             "type": "object", "additionalProperties": False,
             "required": ["issuer_id", "subject_hash", "fact",
-                         "completion_rule",
                          "verification_destination", "expires_at"],
             "properties": {
+                "preset": {"type": "string",
+                           "enum": ["coupon_offer",
+                                    "membership_offer",
+                                    "ad_campaign",
+                                    "directed_packet"],
+                           "description": "Optional offer preset: a pre-filled archetype (channel, completion-rule shape, archetype defaults). Supplied fields override its defaults; it never relaxes the required core."},
+                "channel": {"type": "string",
+                            "enum": ["open", "directed"],
+                            "description": "The claim's channel (TAP SS2.1.5), inscribed at issuance. Defaults to open; presets pre-fill it."},
+                "quantity_cap": {"type": "integer", "minimum": 1,
+                                 "description": "Inscribed maximum of counted performances (redemptions, deliveries); reaching it inscribes an exhaustion lapse. Required by the ad_campaign preset."},
+                "term_months": {"type": "integer", "minimum": 1,
+                                "description": "Term the claim sells, in months. Pre-filled as 6 by membership_offer."},
+                "no_auto_renew": {"type": "boolean",
+                                  "description": "No-auto-renew disclosure flag carried in the claim (consent to join is not consent to renew). Pre-filled true by membership_offer."},
                 "claim_id": {"type": "string",
                              "description": "Optional; minted when omitted."},
                 "issuer_id": {"type": "string",
