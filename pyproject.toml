@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "planchet-builder-mcp"
+version = "0.1.0"
+description = "MCP server for building and validating TAP planchets -- the pending claim instruments of the Tally Agentic Protocol (TAP v1, draft) -- against the standard's required core."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Two Dollar Shelf" }]
+keywords = ["mcp", "model-context-protocol", "tap", "tally", "planchet", "consent", "ai-agents"]
+dependencies = []
+
+[project.scripts]
+planchet-builder-mcp = "planchet_builder_mcp:main"
+
+[project.urls]
+Homepage = "https://github.com/CatfishOteil/planchet-builder-mcp"
+Repository = "https://github.com/CatfishOteil/planchet-builder-mcp"
+
+[tool.setuptools]
+py-modules = ["planchet_builder", "planchet_builder_mcp"]

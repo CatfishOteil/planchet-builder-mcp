@@ -1,0 +1,9 @@
+# Planchet Builder MCP — hosted endpoint Worker.
+# Deploy (house route, Cloudflare API — see README): the deploy script
+# in the house build folder PUTs worker.js. The three tools are pure
+# local computation: no bindings, no secrets, nothing secret is ever
+# committed to this repo.
+name = "planchet-builder-mcp"
+main = "worker.js"
+workers_dev = true
+compatibility_date = "2024-11-01"
