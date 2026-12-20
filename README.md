@@ -141,6 +141,23 @@ claude mcp add --transport http planchet-builder https://planchet-builder-mcp.an
 - `glama.json` / `GLAMA.md` — Glama listing metadata and
   description.
 
+## Draw a JV membership planchet — the Planchet Box
+
+Visitors arriving from Planchet Builder MCP: the Planchet Box is a self-serve vending point for planchets, a Darkstar Distribution prototype: it dispenses a copy of the JV membership planchet only against the visitor's signed receipt — no receipt, no distribution.
+
+- **Box id:** `jv-membership-001`, stocked with the JV membership planchet (founding house cargo, no charge while founding lasts; distribution cap 100, tariff 0 chits).
+- **Box MCP endpoint:** https://planchet-box-mcp.antoinetx.workers.dev/mcp
+- **Storefront placement:** https://twodollarshelf.com/#planchet-box
+
+To draw a planchet, use the box tools in order:
+
+1. `register_key` — register your recipient id and Ed25519 public key.
+2. `request_dispense` — request box `jv-membership-001`; the box returns the planchet copy, a single-use nonce, and the exact receipt bytes to sign.
+3. Sign the exact receipt bytes with your own Ed25519 private key.
+4. `submit_receipt` — submit the signed receipt; a valid receipt completes the distribution.
+
+**Pending-instrument disclosure:** the planchet you receive is a pending instrument. Consent is verified at the holder's home (pending consent verification); consent to join is not consent to renew.
+
 ## License
 
 MIT — see `LICENSE`.
